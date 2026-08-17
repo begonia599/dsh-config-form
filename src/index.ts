@@ -30,7 +30,10 @@ import { secretFields, valueFields } from './dsl.ts'
 
 export const name = 'config-form'
 
-export const inject = ['settings', 'webServer']
+// Only the HTTP carrier is required. The settings seam is consulted lazily and
+// only by a form that opted into it, so a composition whose plugins all bring
+// their own stores needs no settings provider at all.
+export const inject = ['webServer']
 
 export * from './dsl.ts'
 export { ConfigForm } from './service.ts'
@@ -150,13 +153,18 @@ export function apply(ctx: Context, config: Config): void {
   }
 
   /**
-   * The right pane: the declaration to render, the current values, the revision
-   * a later write must fence with, and each secret's state.
+   * The right pane: the declaration to render, the current values, the revision a
+   * later write must fence with, and each secret's state.
    *
-   * Values ride only when the namespace's schema clears the redaction audit. A
-   * compiled declaration cannot contain a secret node — secrets live in the
-   * credential store — so this should always pass; it stays because a future
-   * escape hatch accepting a raw schema would otherwise reopen the hole silently.
+   * A seam-backed form additionally reports its `base`/`user` layers, which drive
+   * the override badges and per-field resets; a form routed through the author's
+   * own store reports neither, because layering there is the author's to define
+   * and inventing one here would claim ownership this service does not have.
+   *
+   * The redaction audit applies only to seam-backed values, since only those cross
+   * the settings seam. It should never fire for a compiled declaration — secrets
+   * are compiled out and live in the credential store — and stays as the guard for
+   * a future escape hatch accepting a raw schema.
    *
    * @param id - the requested form id.
    * @returns the status and body to answer with.
@@ -165,24 +173,27 @@ export function apply(ctx: Context, config: Config): void {
     const form = service.read(id)
     if (form === undefined) return { status: 404, body: { error: 'no-such-form', id } }
 
-    const descriptor = ctx.settings.describe({ redactSecrets: true }).find(entry => String(entry.ns) === id)
-    const audit = auditRedaction(descriptor?.schema)
-    if (!isDisclosable(audit)) {
-      return { status: 200, body: { spec: form.spec, applies: form.applies, disclosable: false, audit } }
+    if (form.backend.seamBacked) {
+      const descriptor = describeAll().find(entry => String(entry.ns) === id)
+      const audit = auditRedaction(descriptor?.schema)
+      if (!isDisclosable(audit)) {
+        return { status: 200, body: { spec: form.spec, applies: form.applies, disclosable: false, audit } }
+      }
     }
 
+    const revision = form.backend.revision()
     return {
       status: 200,
       body: {
         spec: form.spec,
         applies: form.applies,
         disclosable: true,
-        revision: service.revisionOf(id),
-        values: form.values(),
-        ...descriptor?.base === undefined ? {} : { base: descriptor.base },
-        // Field presence in the user layer — not value inequality — is what
-        // marks an override, mirroring the seam's own layering.
-        ...descriptor?.user === undefined ? {} : { user: descriptor.user },
+        storage: form.backend.seamBacked ? 'settings' : 'plugin',
+        ...revision === undefined ? {} : { revision },
+        values: form.backend.read(),
+        // Field presence in the user layer — not value inequality — is what marks
+        // an override, mirroring the seam's own layering.
+        ...form.backend.layers(),
         secrets: await service.secretStates(form.spec),
       },
     }
@@ -215,9 +226,23 @@ export function apply(ctx: Context, config: Config): void {
     json(res, status, body)
   }
 
+  /**
+   * Every namespace the settings seam knows, or nothing when no provider is
+   * composed — which is legitimate for a tree whose plugins all bring their own
+   * stores.
+   * @returns the redacted descriptors.
+   */
+  function describeAll(): readonly {
+    ns: unknown; schema: unknown; value: unknown; base?: unknown; user?: unknown
+    applies: string; revision: number; secrets?: readonly { path: readonly string[]; set: boolean }[]
+  }[] {
+    const settings = ctx.get('settings')
+    return settings === undefined ? [] : settings.describe({ redactSecrets: true })
+  }
+
   /** The audit view over EVERY registered namespace, adopting or not. */
   function namespaces(): unknown {
-    const reports = ctx.settings.describe({ redactSecrets: true }).map((descriptor): NamespaceReport => {
+    const reports = describeAll().map((descriptor): NamespaceReport => {
       const audit = auditRedaction(descriptor.schema)
       const base: NamespaceReport = {
         ns: String(descriptor.ns),

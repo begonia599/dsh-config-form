@@ -1,26 +1,29 @@
 /**
- * The `ctx.configForm` service: one declaration in, a rendered settings page out.
+ * The `ctx.configForm` service: a router and renderer for scattered plugin
+ * configuration.
  *
- * An adopting plugin declares fields and gets four things it would otherwise
- * hand-roll — the form, durable layered storage, the browser transport, and the
- * route's admission check. The surveyed baseline is that every third-party
- * plugin with a settings page hand-writes all four, and most get the admission
- * check partly or entirely wrong.
+ * The job is to take config that today lives behind a dozen unrelated pages,
+ * buttons, and separate windows, and put it in ONE place with ONE renderer. That
+ * is the whole claim. Authorization over the values, and the storage they live
+ * in, stay with the declaring plugin.
  *
- * Storage goes through `ctx.settings`, so an author inherits schema defaults,
- * the composition `base` layer, user overrides, revision fencing, and
- * external-edit reload without learning the seam. Secrets go through
- * `ctx.credentials` instead, so no declared secret ever enters the settings
- * document.
+ * Storage is therefore a choice the author makes, not one this service imposes:
+ *
+ * - Pass a {@link ConfigStore} and this service touches no storage at all. It
+ *   reads through your `read()`, routes saves to your `write()`, and renders. Your
+ *   file, your database, your existing settings section — unchanged.
+ * - Omit it and the values are kept in the `ctx.settings` seam for you, which is
+ *   the convenient default for a plugin that has nowhere else to put them and
+ *   brings layered resolution, revision fencing, and external-edit reload along.
+ *
+ * Either way the author writes no form, no route, and no browser code.
  *
  * The service is a plain class published with `ctx.provide()` rather than a
  * `Service` subclass ON PURPOSE. A subclass would bind this package to one
  * `@deepseek-ai/cordis` module instance, and an out-of-tree plugin cannot
  * guarantee it resolves the same copy the host loaded — the host may run its
  * source plane while an installed package resolves built `lib`. Every other
- * import here is a pure function or an erased type, which is why the shipped
- * third-party plugins survive declaring `@deepseek-ai/*` as `peerDependencies`
- * they never install.
+ * import here is a pure function or an erased type.
  *
  * @module dsh-config-form/service
  */
@@ -37,12 +40,41 @@ import {
 /** When a namespace's changes take effect for its owner, as the seam defines it. */
 export type Applies = 'live' | 'restart'
 
+/**
+ * An author-owned store this service routes through instead of keeping values
+ * itself.
+ *
+ * `read` is synchronous because the values are already in the author's memory —
+ * they loaded them at activation. `write` may be asynchronous, since committing
+ * them usually is.
+ */
+export interface ConfigStore<T> {
+  /**
+   * Current values. Called on every page read, so it must be cheap and must not
+   * perform I/O.
+   * @returns the author's current values.
+   */
+  read(): T
+  /**
+   * Commit one edit.
+   * @param set - values the user changed, keyed by declared field.
+   * @param reset - declared fields the user cleared, to return to whatever the
+   *   author treats as their unset state.
+   */
+  write(set: Partial<T>, reset: readonly string[]): void | Promise<void>
+}
+
 /** Options beyond the declaration itself. */
 export interface DeclareOptions<T> {
   /**
-   * Composition-layer values resolved below the user layer. An adopting plugin
-   * with its own `cordis.yml` config passes it here, so a deployment value is
-   * what a user's reset returns to.
+   * Route reads and writes through your own storage. Given this, the service
+   * registers nothing with the settings seam and stores nothing itself.
+   */
+  store?: ConfigStore<T>
+  /**
+   * Composition-layer values resolved below the user layer, so a reset returns
+   * to your deployment value. Settings-seam mode only — with your own store,
+   * layering is yours to define.
    */
   base?: Partial<T>
   /** Effect timing surfaced to the page; defaults to `live`. */
@@ -51,7 +83,10 @@ export interface DeclareOptions<T> {
 
 /** What an adopting plugin holds after declaring. */
 export interface ConfigFormHandle<T> {
-  /** Current resolved values: schema defaults, then composition `base`, then the user layer. */
+  /**
+   * Current values. In seam mode: schema defaults, then `base`, then the user
+   * layer. With your own store: whatever `read()` returns.
+   */
   get(): T
   /**
    * Observe committed changes.
@@ -68,12 +103,34 @@ export interface ConfigFormHandle<T> {
   secret(key: string): Promise<string | undefined>
 }
 
+/**
+ * How one declaration's values are read and written. Both modes present the same
+ * face to the HTTP layer, so the page never needs to know which one it is talking
+ * to — beyond `revision` and `layers`, which an author-owned store does not have.
+ */
+export interface FormBackend {
+  /** Current values. */
+  read(): unknown
+  /**
+   * Commit one edit.
+   * @param set - changed values by declared key.
+   * @param reset - declared keys to return to their unset state.
+   * @param expectedRevision - fence the write; ignored by a store without revisions.
+   */
+  write(set: Record<string, unknown>, reset: readonly string[], expectedRevision?: number): Promise<void>
+  /** Monotonic revision for concurrency fencing, or undefined when the store has none. */
+  revision(): number | undefined
+  /** Composition and user layers, when the store distinguishes them. */
+  layers(): { base?: unknown; user?: unknown }
+  /** Whether values pass through the settings seam, which decides if a redaction audit applies. */
+  seamBacked: boolean
+}
+
 /** One live declaration, as the HTTP face reads it. */
 export interface RegisteredForm {
   spec: ConfigFormSpec
   applies: Applies
-  /** Read the namespace's current resolved values. */
-  values: () => unknown
+  backend: FormBackend
 }
 
 /** Per-secret state a page needs to render a write-only control. */
@@ -88,20 +145,22 @@ export interface SecretState {
   source?: string
 }
 
+/** One path-addressed edit, as the settings seam defines it. */
+export type SettingsPathOp =
+  | { op: 'set'; path: readonly string[]; value: unknown }
+  | { op: 'unset'; path: readonly string[] }
+
 /** Minimal settings-seam surface this service drives. */
 interface SettingsLike {
   register(ns: unknown, schema: unknown, options?: unknown): {
     get(): unknown
     watch(callback: (next: never, prev: never) => void | Promise<void>): () => void
   }
-  describe(options?: { redactSecrets?: boolean }): readonly { ns: unknown; revision: number }[]
+  describe(options?: { redactSecrets?: boolean }): readonly {
+    ns: unknown; revision: number; base?: unknown; user?: unknown
+  }[]
   mutate(ns: unknown, ops: readonly SettingsPathOp[], expectedRevision?: number): Promise<void>
 }
-
-/** One path-addressed edit, as the seam defines it. */
-export type SettingsPathOp =
-  | { op: 'set'; path: readonly string[]; value: unknown }
-  | { op: 'unset'; path: readonly string[] }
 
 /** Minimal credential-seam surface this service drives. */
 interface CredentialsLike {
@@ -122,27 +181,27 @@ export class ConfigForm {
   private readonly forms = new Map<string, RegisteredForm>()
 
   /**
-   * @param selfCtx - this plugin's own context, used for reads that belong to
-   *   the service rather than to any one declarer.
+   * @param selfCtx - this plugin's own context, used for reads that belong to the
+   *   service rather than to any one declarer.
    */
   constructor(private readonly selfCtx: Context) {}
 
   /**
    * Declare one plugin's configuration surface.
    *
-   * Both the settings registration and the page listing are effects on the
-   * DECLARER's fiber, so an author's plugin unloading takes its form off the
-   * page and releases its namespace — which is also what lets a hot reload
-   * re-declare the same id. The declarer's context is explicit rather than
-   * inferred from a proxy, because ownership is the one thing here that must
-   * not be ambiguous.
+   * Both the registration and the page listing are effects on the DECLARER's
+   * fiber, so an author's plugin unloading takes its form off the page — which is
+   * also what lets a hot reload re-declare the same id. The declarer's context is
+   * explicit rather than inferred from a proxy, because ownership is the one thing
+   * here that must not be ambiguous.
    *
-   * An invalid declaration throws, so the author's own load fails with the
-   * reason instead of degrading into a missing page.
+   * An invalid declaration throws, so the author's own load fails with the reason
+   * instead of degrading into a missing page.
    *
-   * @param owner - the declaring plugin's context; owns both effects.
-   * @param spec - the declaration; its `id` becomes the settings namespace.
-   * @param options - composition `base` layer and effect timing.
+   * @param owner - the declaring plugin's context; owns the effects.
+   * @param spec - the declaration; its `id` identifies the form.
+   * @param options - your own store, or the composition `base` and effect timing
+   *   for the settings-seam default.
    * @returns the handle for reads, observation, and secret resolution.
    * @throws ConfigFormSpecError when the declaration could not be served.
    */
@@ -152,29 +211,21 @@ export class ConfigForm {
       throw new Error(`config form "${spec.id}" is already declared; one id per plugin`)
     }
 
-    const settings = owner.get('settings') as SettingsLike | undefined
-    if (settings === undefined) {
-      throw new Error(`config form "${spec.id}" needs the settings service; compose a settings provider`)
-    }
-
     const applies = options.applies ?? 'live'
     const schema = compileSchema(Schema as unknown as SchemaFactory, spec)
-    const scope = settings.register(
-      settingsNamespace(spec.id),
-      schema,
-      { base: options.base, applies },
-    )
+    const { backend, handle } = options.store === undefined
+      ? this.seamBackend<T>(owner, spec, schema, options)
+      : this.storeBackend<T>(spec, schema, options.store)
 
     owner.effect(() => {
-      this.forms.set(spec.id, { spec, applies, values: () => scope.get() })
+      this.forms.set(spec.id, { spec, applies, backend })
       return () => {
         this.forms.delete(spec.id)
       }
     })
 
     return {
-      get: () => scope.get() as T,
-      watch: callback => scope.watch(callback as (next: never, prev: never) => void),
+      ...handle,
       secret: async (key) => {
         const field = secretFields(spec).find(entry => entry.key === key)
         if (field === undefined) throw new Error(`config form "${spec.id}" declares no secret "${key}"`)
@@ -185,6 +236,144 @@ export class ConfigForm {
         return (await credentials.resolve(credentialRef(field.ref)))?.value
       },
     }
+  }
+
+  /**
+   * Keep the values in the settings seam — the default for a plugin with nowhere
+   * else to put them. The author inherits layered resolution, revision fencing,
+   * and external-edit reload without knowing the seam exists.
+   * @param owner - the declarer's context, which owns the registration.
+   * @param spec - the validated declaration.
+   * @param schema - the compiled schema the seam validates sections against.
+   * @param options - the composition `base` and effect timing.
+   * @returns the backend and the read/observe half of the author's handle.
+   */
+  private seamBackend<T extends object>(
+    owner: Context,
+    spec: ConfigFormSpec,
+    schema: unknown,
+    options: DeclareOptions<T>,
+  ): { backend: FormBackend; handle: Omit<ConfigFormHandle<T>, 'secret'> } {
+    const settings = owner.get('settings') as SettingsLike | undefined
+    if (settings === undefined) {
+      throw new Error(`config form "${spec.id}" has no store and no settings service; pass \`store\` or compose a settings provider`)
+    }
+    const scope = settings.register(
+      settingsNamespace(spec.id),
+      schema,
+      { base: options.base, applies: options.applies ?? 'live' },
+    )
+    const descriptor = () => this.describe(spec.id)
+
+    return {
+      backend: {
+        read: () => scope.get(),
+        revision: () => descriptor()?.revision,
+        layers: () => {
+          const entry = descriptor()
+          return {
+            ...entry?.base === undefined ? {} : { base: entry.base },
+            ...entry?.user === undefined ? {} : { user: entry.user },
+          }
+        },
+        seamBacked: true,
+        write: async (set, reset, expectedRevision) => {
+          const ops: SettingsPathOp[] = [
+            ...Object.entries(set).map(([key, value]): SettingsPathOp => ({ op: 'set', path: [key], value })),
+            ...reset.map((key): SettingsPathOp => ({ op: 'unset', path: [key] })),
+          ]
+          if (ops.length === 0) return
+          try {
+            await settings.mutate(settingsNamespace(spec.id), ops, expectedRevision)
+          } catch (error) {
+            // The seam rejects a stale fence and a schema violation through the
+            // same channel; the caller's remedy differs, so the codes stay apart.
+            const message = error instanceof Error ? error.message : String(error)
+            if (/revision|conflict/i.test(message)) throw new ConfigWriteError('conflict', message)
+            throw new ConfigWriteError('rejected', message)
+          }
+        },
+      },
+      handle: {
+        get: () => scope.get() as T,
+        watch: callback => scope.watch(callback as (next: never, prev: never) => void),
+      },
+    }
+  }
+
+  /**
+   * Route through the author's own store and keep nothing. This service becomes
+   * exactly a router and a renderer: it reads what the author reports, hands
+   * saves back to the author, and never registers a namespace.
+   *
+   * Revisions and layers are absent by design — an author-owned store defines its
+   * own concurrency and its own notion of a default, and inventing either here
+   * would be this service claiming ownership it does not have. The page renders
+   * without the override badges and per-field resets those facts drive.
+   *
+   * @param spec - the validated declaration.
+   * @param schema - the compiled schema, used to reject an invalid edit before it
+   *   reaches the author's store.
+   * @param store - the author's store.
+   * @returns the backend and the read/observe half of the author's handle.
+   */
+  private storeBackend<T extends object>(
+    spec: ConfigFormSpec,
+    schema: unknown,
+    store: ConfigStore<T>,
+  ): { backend: FormBackend; handle: Omit<ConfigFormHandle<T>, 'secret'> } {
+    const validate = schema as unknown as (value: unknown) => unknown
+    const watchers = new Set<(next: T, prev: T) => void | Promise<void>>()
+
+    return {
+      backend: {
+        read: () => store.read(),
+        revision: () => undefined,
+        layers: () => ({}),
+        seamBacked: false,
+        write: async (set, reset) => {
+          if (Object.keys(set).length === 0 && reset.length === 0) return
+          const previous = store.read()
+          // The seam would validate for us; here nothing else will, and an author
+          // should never receive a value their own declaration forbids.
+          const candidate: Record<string, unknown> = { ...previous as Record<string, unknown>, ...set }
+          for (const key of reset) delete candidate[key]
+          try {
+            validate(candidate)
+          } catch (error) {
+            throw new ConfigWriteError('rejected', error instanceof Error ? error.message : String(error))
+          }
+          try {
+            await store.write(set as Partial<T>, reset)
+          } catch (error) {
+            throw new ConfigWriteError('rejected', error instanceof Error ? error.message : String(error))
+          }
+          // The seam publishes its own commit event; an author-owned store has no
+          // such channel, so the observers this service handed out are notified here.
+          const next = store.read()
+          for (const watcher of watchers) {
+            try {
+              await watcher(next, previous)
+            } catch {
+              this.selfCtx.logger.warn('config-form: a "%s" watcher failed', spec.id)
+            }
+          }
+        },
+      },
+      handle: {
+        get: () => store.read(),
+        watch: (callback) => {
+          watchers.add(callback)
+          return () => watchers.delete(callback)
+        },
+      },
+    }
+  }
+
+  /** One namespace's descriptor, or undefined while the seam does not know it. */
+  private describe(id: string): { revision: number; base?: unknown; user?: unknown } | undefined {
+    const settings = this.selfCtx.get('settings') as SettingsLike | undefined
+    return settings?.describe({ redactSecrets: true }).find(entry => String(entry.ns) === id)
   }
 
   /** The composed credential provider, or undefined when none is. */
@@ -211,65 +400,16 @@ export class ConfigForm {
   }
 
   /**
-   * Current revision of one namespace's raw section, for a fenced write.
-   * Read per request rather than cached, because every write moves it.
-   * @param id - the declared form id, which is its namespace.
-   * @returns the revision, or 0 while the namespace has no descriptor.
-   */
-  revisionOf(id: string): number {
-    const settings = this.selfCtx.get('settings') as SettingsLike | undefined
-    const descriptor = settings?.describe({ redactSecrets: true }).find(entry => String(entry.ns) === id)
-    return descriptor?.revision ?? 0
-  }
-
-  /**
-   * Report each declared secret's state without disclosing any value.
-   * @param spec - the declaration whose secrets to describe.
-   * @returns one entry per declared secret; unconfigured and unwritable when no
-   *   credentials provider is composed, because nothing could resolve or store it.
-   */
-  async secretStates(spec: ConfigFormSpec): Promise<SecretState[]> {
-    const declared: SecretField[] = secretFields(spec)
-    const credentials = this.credentials()
-    if (credentials === undefined) {
-      return declared.map(field => ({ key: field.key, ref: field.ref, configured: false, writable: false }))
-    }
-    return Promise.all(declared.map(async (field) => {
-      const info = await credentials.describe(credentialRef(field.ref))
-      return {
-        key: field.key,
-        ref: field.ref,
-        configured: info.configured,
-        writable: info.writable,
-        ...info.source === undefined ? {} : { source: info.source },
-      }
-    }))
-  }
-
-  /** Field keys whose values the settings section holds, for a page's value lookup. */
-  valueKeys(spec: ConfigFormSpec): string[] {
-    return valueFields(spec).map(field => field.key)
-  }
-
-  /**
-   * Apply edits to one form's user layer under a revision fence.
-   *
-   * Edits travel as path ops, never as a whole-section replace. A page holds a
-   * partial view by construction, and rebuilding a section from it deletes what
-   * the response never carried — the defect that removed a stored `apiKey` when
-   * an editor saved `{baseURL, reasoning}`
-   * (`.agents/notes/implemented/architecture/2026-07-30-config-plane-boundaries.md`).
-   * Naming only the touched fields makes untouched ones survive by construction.
+   * Apply edits to one form, routed to whichever store backs it.
    *
    * Only keys the form declares as VALUE fields are accepted. An undeclared key
-   * would persist into a section the schema does not describe, and a secret key
-   * would put a credential in the settings document — the one place this design
-   * guarantees it never appears.
+   * would reach a store that never asked for it, and a secret key would put a
+   * credential where this design guarantees one never goes.
    *
    * @param id - the declared form id.
-   * @param edits - keys to set and keys to reset to their inherited value.
-   * @param expectedRevision - the revision the caller read; a namespace that
-   *   moved past it rejects rather than overwriting a concurrent change.
+   * @param edits - keys to set and keys to return to their unset state.
+   * @param expectedRevision - the revision the caller read; honoured by the
+   *   settings seam and ignored by a store that has none.
    * @throws ConfigWriteError with a code the HTTP face maps to a status.
    */
   async write(
@@ -281,34 +421,18 @@ export class ConfigForm {
     if (form === undefined) throw new ConfigWriteError('no-such-form', `no form "${id}" is declared`)
 
     const declared = new Set(this.valueKeys(form.spec))
-    const ops: SettingsPathOp[] = []
-    for (const [key, value] of Object.entries(edits.set ?? {})) {
-      if (!declared.has(key)) throw new ConfigWriteError('undeclared-field', `form "${id}" declares no value field "${key}"`)
-      ops.push({ op: 'set', path: [key], value })
+    for (const key of [...Object.keys(edits.set ?? {}), ...(edits.unset ?? [])]) {
+      if (!declared.has(key)) {
+        throw new ConfigWriteError('undeclared-field', `form "${id}" declares no value field "${key}"`)
+      }
     }
-    for (const key of edits.unset ?? []) {
-      if (!declared.has(key)) throw new ConfigWriteError('undeclared-field', `form "${id}" declares no value field "${key}"`)
-      ops.push({ op: 'unset', path: [key] })
-    }
-    if (ops.length === 0) return
-
-    const settings = this.selfCtx.get('settings') as SettingsLike | undefined
-    if (settings === undefined) throw new ConfigWriteError('unavailable', 'the settings service is unavailable')
-    try {
-      await settings.mutate(settingsNamespace(id), ops, expectedRevision)
-    } catch (error) {
-      // The seam rejects a stale fence and a schema violation through the same
-      // channel; the caller's remedy differs, so they stay distinct codes.
-      const message = error instanceof Error ? error.message : String(error)
-      if (/revision|conflict/i.test(message)) throw new ConfigWriteError('conflict', message)
-      throw new ConfigWriteError('rejected', message)
-    }
+    await form.backend.write(edits.set ?? {}, edits.unset ?? [], expectedRevision)
   }
 
   /**
    * Store one declared secret through the credential store.
    *
-   * A blank value is refused rather than treated as a removal: a page renders a
+   * A blank value is refused rather than treated as a removal: the page renders a
    * write-only control that starts empty, so submitting an untouched form would
    * otherwise erase a stored credential. Removal is {@link clearSecret}.
    *
@@ -359,6 +483,35 @@ export class ConfigForm {
     const field = secretFields(form.spec).find(entry => entry.key === key)
     if (field === undefined) throw new ConfigWriteError('undeclared-field', `form "${id}" declares no secret "${key}"`)
     return field
+  }
+
+  /**
+   * Report each declared secret's state without disclosing any value.
+   * @param spec - the declaration whose secrets to describe.
+   * @returns one entry per declared secret; unconfigured and unwritable when no
+   *   credentials provider is composed, because nothing could resolve or store it.
+   */
+  async secretStates(spec: ConfigFormSpec): Promise<SecretState[]> {
+    const declared: SecretField[] = secretFields(spec)
+    const credentials = this.credentials()
+    if (credentials === undefined) {
+      return declared.map(field => ({ key: field.key, ref: field.ref, configured: false, writable: false }))
+    }
+    return Promise.all(declared.map(async (field) => {
+      const info = await credentials.describe(credentialRef(field.ref))
+      return {
+        key: field.key,
+        ref: field.ref,
+        configured: info.configured,
+        writable: info.writable,
+        ...info.source === undefined ? {} : { source: info.source },
+      }
+    }))
+  }
+
+  /** Field keys whose values a form's store holds, for a page's value lookup. */
+  valueKeys(spec: ConfigFormSpec): string[] {
+    return valueFields(spec).map(field => field.key)
   }
 }
 

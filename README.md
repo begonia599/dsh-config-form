@@ -1,6 +1,8 @@
 # dsh-config-form
 
-One settings page for every plugin that opts in. An adopting plugin declares its fields; this plugin renders the form, stores the values, serves the browser, and enforces the route's admission check.
+One settings page for every plugin that opts in. An adopting plugin declares its fields; this plugin routes and renders them.
+
+It is a router and a renderer, not a framework. Storage is the author's choice — pass a `store` and this plugin keeps nothing, or omit it and the settings seam keeps the values for you. Authorization over the values stays with the declaring plugin.
 
 If Fabric's split is the analogy: dsh already ships the *Mod Menu* part — the Settings shell, the Plugins section, and the `settings.plugins.tab` slot. What was missing is *Cloth Config*: a declarative form API. That is this.
 
@@ -25,7 +27,7 @@ What the survey *did* show is demand: every plugin with a settings page hand-wri
 | Each plugin hand-rolls | What adopting this gives instead |
 |---|---|
 | A React form (12 of 12, including the one storing correctly) | A declaration; the renderer is shared |
-| Storage — `localStorage` that is lost on cache clear, or a path that ignores `DSH_HOME` | `ctx.settings`: layered resolution, revision fencing, external-edit reload |
+| Storage — `localStorage` that is lost on cache clear, or a path that ignores `DSH_HOME` | Keep yours and pass a `store`, or let the settings seam hold it: layered resolution, revision fencing, external-edit reload |
 | An HTTP route plus its security check | One shared route with the check written once |
 | Secret handling | `ctx.credentials`, values in `.credentials.yaml` |
 

@@ -39,14 +39,47 @@ This is a base plugin, not a framework. It claims one thing — the config you h
 | **React / your own settings page** | Settings slots are independent ledgers. Your `settings.section` and this plugin's tab both render; neither knows about the other. Adopt for some fields and keep your own page for the rest if you want. |
 | **Your own HTTP route** | `webServer.register` only throws on an *identical* path. `/my-plugin` and `/config-form` coexist. |
 | **Your own admission / security checks** | Ours guards our route. Yours guards yours. Nothing is intercepted or wrapped. |
-| **Your own storage for anything you did not declare** | Only declared fields go through the settings seam. Your files, your `localStorage`, your database — untouched. |
+| **Your own storage, including for declared fields** | Pass a `store` and this plugin keeps nothing: it reads through your `read()`, routes saves to your `write()`, and renders. See [Storage](#storage). |
 | **Your `cordis.yml` plugin `Config`** | Deployment config stays yours. Pass the parts a user may override as `base` (below) and they become the value a reset returns to. |
 
-The one rule: **one owner per value.** Whatever you declare here is stored here. Do not also write it yourself — pick per field, not per plugin.
+The one rule: **one owner per value.** Pick who stores each field and let that side own it.
+
+## Storage
+
+This plugin is a router and a renderer. Where the values live is your call.
+
+**Your own store** — nothing is registered, nothing is kept here:
+
+```ts
+let values = loadFromMyFile()
+
+ctx.configForm.declare(ctx, spec, {
+  store: {
+    read: () => values,                       // called on every page read; keep it cheap, no I/O
+    write: (set, reset) => {                  // may be async
+      values = { ...values, ...set }
+      for (const key of reset) values[key] = myDefaults[key]
+      saveToMyFile(values)
+    },
+  },
+})
+```
+
+The page then reports `storage: "plugin"` and carries no revision and no `base`/`user` layers, because concurrency and "what unset means" are yours to define — so the override badges and per-field resets those facts drive are absent. Your declared constraints are still enforced before `write` is called, so you never receive a value your own declaration forbids. `watch` still fires, driven from the commit this plugin routed.
+
+**The settings seam** — omit `store` and the values are kept for you:
+
+```ts
+ctx.configForm.declare(ctx, spec, { base: { defaultBranch: config.defaultBranch } })
+```
+
+That is the convenient default for a plugin with nowhere else to put them, and it brings layered resolution, revision fencing, external-edit reload, and per-field reset. Reported as `storage: "settings"`.
+
+Either way you write no form, no route, and no browser code.
 
 ## What you get
 
-**Layered resolution.** A value resolves as schema default → your `base` → the user's edit. A reset drops the user layer and falls back, so "restore defaults" needs no code from you.
+**Layered resolution** (settings-seam mode). A value resolves as schema default → your `base` → the user's edit. A reset drops the user layer and falls back, so "restore defaults" needs no code from you.
 
 ```ts
 ctx.configForm.declare(ctx, spec, {
@@ -130,7 +163,7 @@ Pass the `ctx` your `apply` received. Not a child, not a captured outer one.
 
 Three, all easy:
 
-1. **Do not also call `ctx.settings.register()` with the same id.** The seam fails loud on a duplicate namespace. If you already register one, either drop yours and let `declare` own it, or give the form a different `id`.
+1. **Do not also call `ctx.settings.register()` with the same id** in settings-seam mode — the seam fails loud on a duplicate namespace. If you already register one, the cleanest adoption is a `store` that reads and writes through your existing scope, which leaves your registration untouched.
 2. **`id` becomes a settings namespace**, so it must be unique across the whole composition and lowercase kebab-case. Prefix it with your plugin name.
 3. **Migrating from your own storage?** Read your old value once at load and pass it as `base`, so a user who never edits keeps their current setting. Then stop writing that value yourself.
 
@@ -149,7 +182,7 @@ None of these block partial adoption: declare what fits, keep the rest.
 - [ ] Two or three fields in the first group, everything else behind `collapsed: true`
 - [ ] Every `label` and `description` localized for the audiences you serve
 - [ ] Secrets declared as `kind: 'secret'` with a POSIX `ref`, never as text
-- [ ] Deployment config passed as `base`, so a reset returns to it
+- [ ] Storage chosen: a `store` of your own, or the seam plus `base` so a reset returns to your deployment value
 - [ ] `applies: 'restart'` if you cannot apply changes live
 - [ ] Not writing any declared value through another path
 
