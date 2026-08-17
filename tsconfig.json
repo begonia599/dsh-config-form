@@ -10,5 +10,9 @@
     "skipLibCheck": true,
     "types": []
   },
-  "include": ["src", "examples", "tests", "tsdown.config.ts"]
+  "include": [
+    "src",
+    "examples",
+    "tests"
+  ]
 }

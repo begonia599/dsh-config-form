@@ -10,6 +10,12 @@
  * `clean: false` is load-bearing: `lib/client.js` is the hand-written browser
  * artifact, and the default clean would delete it before this pass writes
  * `lib/index.js`.
+ *
+ * Plain JavaScript, not TypeScript, deliberately. tsdown loads a `.ts` config
+ * through Node's native type stripping (22.18+) or else `unrun`, an optional peer
+ * nobody installs — so a TypeScript config makes `prepare` fail on older Node
+ * with `Failed to import module "unrun"`, and `prepare` is exactly what a git
+ * install runs on a stranger's machine.
  */
 import { defineConfig } from 'tsdown'
 
