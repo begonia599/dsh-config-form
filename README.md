@@ -4,7 +4,13 @@ One settings page for every plugin that opts in. An adopting plugin declares its
 
 If Fabric's split is the analogy: dsh already ships the *Mod Menu* part — the Settings shell, the Plugins section, and the `settings.plugins.tab` slot. What was missing is *Cloth Config*: a declarative form API. That is this.
 
-Status: **complete, verified, and packaging-ready.** One tab in Settings → Plugins: adopting plugins on the left, the selected one's form on the right. Set the LICENSE copyright holder before you publish.
+[![npm](https://img.shields.io/npm/v/dsh-config-form)](https://www.npmjs.com/package/dsh-config-form)
+
+Status: **published as [`dsh-config-form`](https://www.npmjs.com/package/dsh-config-form) 0.1.0.** One tab in Settings → Plugins: adopting plugins on the left, the selected one's form on the right.
+
+```sh
+dsh plugin --profile web add dsh-config-form
+```
 
 ## Why opt-in and not auto-discovery
 
@@ -192,6 +198,10 @@ The build transpiles without type checking or project references, so it is self-
 | `/plugins/dsh-config-form/client.js` | 200 |
 | `POST` a field | lands; `user` layer holds only that key |
 | `pnpm publish --dry-run` | runs `prepare`, resolves `dsh-config-form@0.1.0` |
+
+And against the **published** package, installed from npm into a fresh profile and booted with the built CLI: the bundle joins `dsh.profile.bundles`, the endpoint lists the adopter, the client artifact serves, a write lands, and boot logs zero module-resolution errors.
+
+Publishing note: npm now issues only granular access tokens, and a token's **Bypass 2FA** switch is `false` by default. With an account at `auth-and-writes`, a write-capable token still fails `EOTP` until that switch is on — the permission scope is not what gates it.
 
 The tarball contains `LICENSE`, `README.md`, `cordis.patch.yml`, `lib/{index,client}.js`, `package.json`, and `src/*.ts` — no tests, examples, or build config.
 
