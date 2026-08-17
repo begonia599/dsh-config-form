@@ -103,9 +103,21 @@ Config: `route` (default `/config-form`).
 Requires a built checkout and **Node satisfying the repo's `engines` (`^22.19.0 || >=24.0.0`)**. On 22.17.x, `tsdown` resolves its config loader to `unrun` — an optional peer nobody installs — instead of Node's native TypeScript support, and `pnpm run build` fails; `NODE_OPTIONS=--experimental-strip-types` works around it, but upgrading Node is the fix. `pnpm run build`'s `build:web` step shells out to `pnpm`, so it needs `pnpm` on `PATH` even when the outer run came through corepack.
 
 ```sh
-pnpm dsh web --patch ./dsh-config-form/cordis.dev.yml
+pnpm pack                                            # in this package
+dsh plugin --profile web add ./dsh-config-form-0.1.0.tgz
+dsh web --patch <abs-path>/cordis.dev.yml
 curl http://127.0.0.1:3080/config-form/api/forms
 ```
+
+**Install the tarball, not `link:`.** A `link:` install resolves through the link's
+realpath, which leaves the Harness home tree, so the plugin's `@deepseek-ai/*`
+imports never reach the 195 links `dsh` provisions at
+`$DSH_HOME/profiles/node_modules/@deepseek-ai/` — the mechanism behind "in-box
+bundle names always resolve from the dsh installation itself". Under a source
+launch tsx resolves it anyway and the breakage is invisible; under the built CLI it
+fails with `Cannot find package '@deepseek-ai/schemastery'`. A tarball unpacks into
+`$DSH_HOME/profiles/<name>/node_modules/`, one level below those links, so it
+resolves under both launches. Re-pack after each edit.
 
 `cordis.dev.yml` names TypeScript source with an absolute **`file://` URL**: the loader hands `name` to `import()`, so on Windows a bare `G:/...` parses as a URL with scheme `g:` and fails with `ERR_UNSUPPORTED_ESM_URL_SCHEME`.
 
@@ -155,7 +167,7 @@ It registers exactly ONE `settings.plugins.tab`, holding the list and the form. 
 
 The route prefix reaches the page through `webServer.tapIndex()`, because the client cannot read plugin config and the prefix is a deployment choice. Colors come only from tokens `ui-theme`'s `design-platform.css` declares — text is `--dsw-alias-label-*`; there is no `--dsw-alias-text-*`, and naming an undeclared token silently resolves to its light-mode fallback, which is how the in-tree Models editor once shipped a light-only surface under the dark theme.
 
-**The base plugin must be installed as a package, not loaded by path.** The client scanner looks for `dsh.client` on enabled entries' PACKAGES, so an entry named by a `file://` URL loads the host half only. `dsh plugin --profile <name> add link:<absolute-path>` — and the profile must sit on the same drive as the checkout, because a cross-drive relative path does not exist and pnpm mangles the absolute form into a broken link.
+**The base plugin must be installed as a package, not loaded by path.** The client scanner looks for `dsh.client` on enabled entries' PACKAGES, so an entry named by a `file://` URL loads the host half only — the browser tab simply never appears. Install the packed tarball (see above); a `link:` install additionally needs the profile on the same drive, because a cross-drive relative path does not exist and pnpm mangles the absolute form into a broken link whose only symptom is `dsh: warning: … declares no dsh.bundle`.
 
 ## Publishing
 
