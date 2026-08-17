@@ -1,0 +1,14 @@
+# Development overlay: the worked adopting plugin only.
+#
+# The base plugin itself arrives as an installed bundle
+# (`dsh plugin --profile web add link:G:/dsh-config-form`), which is also what
+# makes its browser half discoverable: the client scanner looks for `dsh.client`
+# on enabled entries' PACKAGES, so an entry named by a `file://` URL has no
+# package to resolve and would load the host half only.
+#
+# The loader hands `name` to `import()`, so on Windows this must be a `file://`
+# URL — a bare `G:/...` parses as a URL whose scheme is `g:` and fails with
+# ERR_UNSUPPORTED_ESM_URL_SCHEME. Adjust the path if you move the checkout.
+- insert:
+    - id: demo-git-plugin
+      name: 'file:///G:/dsh-config-form/examples/demo-git-plugin.ts'

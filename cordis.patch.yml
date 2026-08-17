@@ -1,0 +1,7 @@
+# Bundle layer: applied when a profile lists this package in dsh.profile.bundles.
+#
+# The row names the package rather than a source path so Node resolution finds
+# the installed code.
+- insert:
+    - id: config-form
+      name: dsh-config-form

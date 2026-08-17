@@ -1,0 +1,13 @@
+# Dev dependencies.
+node_modules/
+
+# Build output. `lib/client.js` is NOT here: it is hand-written source, because
+# the browser artifact is authored directly in the client loader's closure-factory
+# format instead of being produced by a bundler. Only the host half is generated.
+/lib/index.js
+
+# Packing output.
+*.tgz
+
+# Local scratch harness homes, if placed inside the checkout.
+/.dsh-scratch/
