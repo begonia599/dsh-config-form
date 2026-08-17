@@ -33,6 +33,8 @@ That third row is not convenience. Of the seven surveyed plugins exposing their 
 
 ## Adopting it
 
+**Plugin authors: [ADOPTING.md](ADOPTING.md) is the guide** — field reference, secrets, ownership, collisions to avoid, and exactly what adopting does *not* take over.
+
 Everything an adopting plugin writes. No React, no route, no storage, no admission check, no knowledge of the settings or credentials seams:
 
 ```ts
