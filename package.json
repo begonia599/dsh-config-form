@@ -1,7 +1,7 @@
 {
   "name": "dsh-config-form",
   "description": "One settings page for every plugin that opts in: declare fields, get a rendered form",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "license": "MIT",
   "keywords": [
